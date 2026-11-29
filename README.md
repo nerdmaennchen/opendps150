@@ -124,17 +124,18 @@ UI work either: `cargo sim target/sim` renders all screens into PPM files.
 
 ### Flash with the stock bootloader (no tools needed)
 
-1. Unplug everything. Hold **HOME** and connect power: the device shows up as a USB drive
-   ("DPS-150").
-2. Copy `APP_DPS-150_OPEN.bin` onto the drive and wait until the bootloader reports
-   success.
-3. Power cycle.
+1. Unplug everything, including a debug probe's UART wire: it back-feeds the device, and
+   the bootloader does not start. Hold **HOME**, connect power, then connect the micro-USB
+   cable to the PC: the device shows up as a USB drive ("DPS-150").
+2. Copy `APP_DPS-150_OPEN.bin` onto the drive.
+3. Power cycle once.
 
 The bootloader writes the file to `0x08007800`; the firmware is linked for exactly that
 address. To go back, copy the stock image the same way.
 
-> So far this path has been tested with the stock image. The open firmware was developed
-> via SWD.
+The bootloader writes only the sectors the image covers, so your settings and calibration
+stay in place. After the copy the drive disappears and the device starts the new firmware
+right away.
 
 ### Flash via SWD (for development)
 
