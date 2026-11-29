@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = ["dps-core", "dps-ui", "dps-fw", "dps-host"]
+
+[profile.release]
+opt-level = "s"
+debug = true
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[profile.dev]
+opt-level = 1
+panic = "abort"

@@ -1,0 +1,17 @@
+[target.thumbv7em-none-eabi]
+# flash + run with RTT/defmt log output over the Pico probe (SWD)
+runner = "probe-rs run --chip AT32F415CCT7"
+rustflags = [
+  "-C", "link-arg=-Tlink.x",
+  "-C", "link-arg=-Tdefmt.x",
+]
+
+[env]
+DEFMT_LOG = "info"
+
+[alias]
+# firmware (cross-compiled); `cargo fw-run` flashes via SWD and shows the log
+fw = "build -p dps-fw --release --target thumbv7em-none-eabi"
+fw-run = "run -p dps-fw --release --target thumbv7em-none-eabi"
+# host-side screen simulator
+sim = "run -p dps-ui --example sim --"

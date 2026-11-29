@@ -1,0 +1,24 @@
+[package]
+name = "dps-host"
+version = "0.1.0"
+edition = "2024"
+description = "Command line, terminal UI, web UI and MCP server for DPS-150s running the open firmware"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/nerdmaennchen/opendps150"
+
+[dependencies]
+anyhow = "1.0.105"
+axum = "0.8.9"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+crossterm = "0.29.0"
+ctrlc = "3.5.3"
+ratatui = "0.30.2"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+serialport = "4.10.1"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "signal"] }
+ureq = { version = "3.5.2", features = ["json"] }
+
+[[bin]]
+name = "dps150"
+path = "src/main.rs"
