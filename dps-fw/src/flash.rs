@@ -89,6 +89,42 @@ pub fn write_sector(data: &[u8]) -> Result<(), Error> {
     if read(data.len()) != data { Err(Error::Verify) } else { Ok(()) }
 }
 
+/// Programs `data` at `offset` inside our sector without erasing (only into erased flash:
+/// each halfword stalls the CPU for some 10 us, so this is fine with the output on).
+pub fn program(offset: usize, data: &[u8]) -> Result<(), Error> {
+    if offset % 2 != 0 || offset + data.len() > SECTOR_LEN as usize {
+        return Err(Error::OutOfSector);
+    }
+    let target = unsafe { core::slice::from_raw_parts((SECTOR as usize + offset) as *const u8, data.len()) };
+    if target.iter().any(|&b| b != 0xFF) {
+        return Err(Error::Program);
+    }
+    let f = regs();
+    unlock();
+    let result = (|| {
+        wait_idle()?;
+        for (i, chunk) in data.chunks(2).enumerate() {
+            let hw = u16::from_le_bytes([chunk[0], *chunk.get(1).unwrap_or(&0xFF)]);
+            let addr = SECTOR + (offset + 2 * i) as u32;
+            debug_assert!(addr < SECTOR + SECTOR_LEN);
+            f.ctrl().write(|w| unsafe { w.bits(FPRGM) });
+            unsafe { core::ptr::write_volatile(addr as *mut u16, hw) };
+            wait_idle()?;
+        }
+        f.ctrl().write(|w| unsafe { w.bits(0) });
+        Ok(())
+    })();
+    lock();
+    result?;
+    if target != data { Err(Error::Verify) } else { Ok(()) }
+}
+
+/// `len` bytes of our sector from `offset`.
+pub fn read_at(offset: usize, len: usize) -> &'static [u8] {
+    let offset = offset.min(SECTOR_LEN as usize);
+    unsafe { core::slice::from_raw_parts((SECTOR as usize + offset) as *const u8, len.min(SECTOR_LEN as usize - offset)) }
+}
+
 /// Erases our sector (no data left = "no record").
 pub fn erase_sector() -> Result<(), Error> {
     write_sector(&[])

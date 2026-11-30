@@ -157,6 +157,46 @@ impl Sound {
     }
 }
 
+/// Setpoint journal behind the record: every change of U/I is appended as an 8-byte entry
+/// into the erased rest of the sector (programming only, no erase, so it works with the
+/// output on). The last valid entry overrides the record's setpoint; a full record save
+/// erases the sector and so empties the journal.
+pub const JOURNAL_OFFSET: usize = 0x400;
+pub const JOURNAL_END: usize = 0x800;
+pub const JOURNAL_ENTRY: usize = 8;
+const JOURNAL_TAG: u16 = 0x5053; // "SP"
+const _: () = assert!(RECORD_LEN <= JOURNAL_OFFSET);
+
+/// Entry: u16 mV, u16 mA, u16 tag, u16 check = !(mV ^ mA ^ tag).
+pub fn journal_entry(sp: Setpoints) -> [u8; JOURNAL_ENTRY] {
+    let v = sp.v_mv.min(u16::MAX as u32) as u16;
+    let i = sp.i_ma.min(u16::MAX as u32) as u16;
+    let mut e = [0u8; JOURNAL_ENTRY];
+    e[0..2].copy_from_slice(&v.to_le_bytes());
+    e[2..4].copy_from_slice(&i.to_le_bytes());
+    e[4..6].copy_from_slice(&JOURNAL_TAG.to_le_bytes());
+    e[6..8].copy_from_slice(&(!(v ^ i ^ JOURNAL_TAG)).to_le_bytes());
+    e
+}
+
+/// Scans the journal area (sector bytes `JOURNAL_OFFSET..JOURNAL_END`): the last valid
+/// setpoint and the sector offset of the first free (erased) slot, `None` when full.
+/// Broken entries (interrupted write) are skipped.
+pub fn journal_scan(area: &[u8]) -> (Option<Setpoints>, Option<usize>) {
+    let mut last = None;
+    for (n, e) in area.chunks_exact(JOURNAL_ENTRY).enumerate() {
+        if e.iter().all(|&b| b == 0xFF) {
+            return (last, Some(JOURNAL_OFFSET + n * JOURNAL_ENTRY));
+        }
+        let h = |k: usize| u16::from_le_bytes([e[k], e[k + 1]]);
+        let (v, i, tag, chk) = (h(0), h(2), h(4), h(6));
+        if tag == JOURNAL_TAG && chk == !(v ^ i ^ tag) {
+            last = Some(Setpoints { v_mv: v as u32, i_ma: i as u32 });
+        }
+    }
+    (last, None)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoadError {
     /// erased flash or something else than our record
@@ -427,6 +467,25 @@ mod tests {
         assert_eq!(Sound::from_flags(f), s);
         assert_eq!(ui_from_flags(f), 2);
         assert_eq!(OutputPolicy::from_flags(f), OutputPolicy { key_on: false, usb_on: true, usb_off: false });
+    }
+
+    #[test]
+    fn journal() {
+        let mut area = [0xFFu8; JOURNAL_END - JOURNAL_OFFSET];
+        assert_eq!(journal_scan(&area), (None, Some(JOURNAL_OFFSET)));
+        let a = Setpoints { v_mv: 12345, i_ma: 1500 };
+        let b = Setpoints { v_mv: 30000, i_ma: 5100 };
+        area[..8].copy_from_slice(&journal_entry(a));
+        area[8..16].copy_from_slice(&journal_entry(b));
+        assert_eq!(journal_scan(&area), (Some(b), Some(JOURNAL_OFFSET + 16)));
+        // an interrupted write is skipped, the slot after it is used next
+        area[16..20].copy_from_slice(&journal_entry(a)[..4]);
+        assert_eq!(journal_scan(&area), (Some(b), Some(JOURNAL_OFFSET + 24)));
+        // full
+        for e in area.chunks_exact_mut(JOURNAL_ENTRY) {
+            e.copy_from_slice(&journal_entry(a));
+        }
+        assert_eq!(journal_scan(&area), (Some(a), None));
     }
 
     #[test]

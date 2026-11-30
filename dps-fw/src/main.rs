@@ -76,6 +76,8 @@ core::arch::global_asm!(
 /// PB1 with the output on: above this level the supply regulates voltage (CV), below it
 /// current (CC). Confirmed: 3.30 V in CV without load, CC shown with a short (DMM in A range).
 const PB1_CV_THRESHOLD: f32 = 2.8;
+/// U/I are stored once they stayed unchanged this long (encoder turns come in bursts)
+const SP_SAVE_DELAY_MS: u32 = 2000;
 
 /// The stock settings/calibration page, read-only.
 fn stock_settings() -> Option<StockSettings> {
@@ -224,6 +226,12 @@ fn main() -> ! {
         }
         Err(e) => defmt::info!("no config record ({}): stock calibration", defmt::Debug2Format(&e)),
     }
+    // the setpoint journal behind the record holds the latest U/I
+    let (journal_sp, _) = config::journal_scan(flash::read_at(config::JOURNAL_OFFSET, config::JOURNAL_END - config::JOURNAL_OFFSET));
+    if let Some(j) = journal_sp {
+        sp = j;
+        defmt::info!("setpoint from journal: {} mV / {} mA", sp.v_mv, sp.i_ma);
+    }
     let mut editor = Editor::default();
     #[cfg(feature = "power")]
     let mut fault_prev = false;
@@ -256,6 +264,10 @@ fn main() -> ! {
     let mut screen = Screen::Main;
     let mut redraw = true;
     let mut sp_dirty = true;
+    // setpoint persistence: stored value, last seen value and when it last changed
+    let mut sp_stored = sp;
+    let mut sp_seen = sp;
+    let mut sp_changed_at = 0u32;
     let mut debounce = Debouncer::new();
     let mut keys_prev = 0u32;
     let mut detent_prev = board::encoder_raw().div_euclid(board::ENCODER_STEPS_PER_DETENT);
@@ -739,6 +751,7 @@ fn main() -> ! {
                             scpi_error = Some(scpi::Error::Execution);
                         } else {
                             cal_user = true;
+                            sp_stored = sp;
                         }
                         Ok(())
                     }
@@ -1102,6 +1115,11 @@ fn main() -> ! {
             }
         }
 
+        if sp != sp_seen {
+            sp_seen = sp;
+            sp_changed_at = now;
+        }
+
         // once per second: rates, title bar, log
         let sec = now / 1000;
         if sec != sec_prev {
@@ -1121,7 +1139,29 @@ fn main() -> ! {
             // deferred settings save: flash erase stalls the CPU, so only with the output off
             if save_pending && !output_on() {
                 save_pending = false;
-                let _ = save_config(cal_base, &vin_cal, sp, PdVoltage::ALL[pd_idx].volts(), policy, ui, alarm_tone, &presets, limits, brightness, usb_gnd_notice);
+                if save_config(cal_base, &vin_cal, sp, PdVoltage::ALL[pd_idx].volts(), policy, ui, alarm_tone, &presets, limits, brightness, usb_gnd_notice).is_ok() {
+                    sp_stored = sp;
+                }
+            }
+            // U/I settled for a while: append to the journal (no erase, also with the output
+            // on); a full journal is folded into the record once the output is off
+            if sp != sp_stored && now.wrapping_sub(sp_changed_at) >= SP_SAVE_DELAY_MS {
+                let area = flash::read_at(config::JOURNAL_OFFSET, config::JOURNAL_END - config::JOURNAL_OFFSET);
+                match config::journal_scan(area).1 {
+                    Some(off) => match flash::program(off, &config::journal_entry(sp)) {
+                        Ok(()) => {
+                            sp_stored = sp;
+                            defmt::info!("setpoint stored: {} mV / {} mA", sp.v_mv, sp.i_ma);
+                        }
+                        Err(e) => {
+                            defmt::error!("setpoint journal write failed: {}", e);
+                            // retry with a full record save (erases the sector)
+                            save_pending = true;
+                            sp_stored = sp;
+                        }
+                    },
+                    None => save_pending = true,
+                }
             }
             #[cfg(feature = "power")]
             if power::is_on() {

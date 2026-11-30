@@ -13,6 +13,8 @@ It comes with `dps150`, a host tool with a command line, terminal UI, web UI and
 
 - **Output control** with the same keys as the stock firmware: 0–30 V, 0–5.1 A, 150 W. The
   setpoint is edited digit by digit, and changes apply while you turn the encoder.
+  The setpoint is stored 2 s after the last change, also with the output on, and is
+  restored at the next start.
 - **Four display themes:**
   - Neon Cyan, Cyberpunk and LCARS: dashboard with V/I, power and log tabs, and a 60 s graph.
   - Classic: big numbers, in the look of the stock menu.
