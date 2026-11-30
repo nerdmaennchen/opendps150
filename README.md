@@ -3,6 +3,8 @@
 Open replacement firmware for the **FNIRSI DPS-150** USB-C lab power supply, written in Rust.
 It comes with `dps150`, a host tool with a command line, terminal UI, web UI and MCP server.
 
+**➜ [Download and install](#installation)**: copy one file onto the device, no tools needed.
+
 ![Dashboard](docs/images/dashboard.png)
 
 > **Read the [ground warning](#ground-the-current-limit-can-be-bypassed) before you rely
@@ -107,65 +109,22 @@ the output would briefly see every preset in between.
 
 ## Installation
 
-> The firmware replaces the stock application only. The stock **USB bootloader stays in
-> place**, so you can always go back to the stock firmware, which FNIRSI distributes. The
-> last flash sector holds your device's factory calibration and is never written.
+1. Download `APP_DPS-150_OPEN.bin` from the
+   [latest release](https://github.com/nerdmaennchen/opendps150/releases/latest).
+2. Unplug the device completely (power and USB).
+3. **Hold HOME** and plug in the power supply.
+4. Connect the micro-USB port to your computer. The device shows up as a USB drive.
+5. Copy `APP_DPS-150_OPEN.bin` onto that drive with your file manager.
+6. Unplug the device and plug it back in. It starts with the new firmware.
 
-### Build
+Your calibration stays in place: the firmware uses the factory calibration of your device
+and never overwrites it.
 
-```sh
-rustup show                       # installs the pinned toolchain (rust-toolchain.toml)
-cargo fw --features power         # firmware, release build
-arm-none-eabi-objcopy -O binary target/thumbv7em-none-eabi/release/dps-fw APP_DPS-150_OPEN.bin
-python3 tools/check_image.py APP_DPS-150_OPEN.bin
-```
-
-Without `--features power` the firmware builds without the power stage driver. The output
-then cannot be switched on at all, which is handy for UI work. No hardware is needed for
-UI work either: `cargo sim target/sim` renders all screens into PPM files.
-
-### Flash with the stock bootloader (no tools needed)
-
-1. Unplug everything, including a debug probe's UART wire: it back-feeds the device, and
-   the bootloader does not start. Hold **HOME**, connect power, then connect the micro-USB
-   cable to the PC: the device shows up as a USB drive ("DPS-150").
-2. Copy `APP_DPS-150_OPEN.bin` onto the drive.
-3. Power cycle once.
-
-The bootloader writes the file to `0x08007800`; the firmware is linked for exactly that
-address. To go back, copy the stock image the same way.
-
-The bootloader writes only the sectors the image covers, so your settings and calibration
-stay in place. After the copy the drive disappears and the device starts the new firmware
-right away.
-
-### Flash via SWD (for development)
-
-![SWD header](docs/images/swd_header.png)
-
-The SWD header (P2: VDD, CLK, DIO, GND) and a UART header (P3) are next to the MCU.
-
-```sh
-tools/flash.sh APP_DPS-150_OPEN.bin    # OpenOCD + CMSIS-DAP probe (e.g. Raspberry Pi Debug Probe)
-probe-rs attach --chip AT32F415CCT7 target/thumbv7em-none-eabi/release/dps-fw   # defmt log
-```
-
-`flash.sh`:
-
-- erases only the sectors of the image and switches the output stage off before touching
-  the flash;
-- never touches the bootloader or the calibration sector.
-
-`probe-rs run` cannot reset and halt this chip without an nRST line, so flashing goes
-through OpenOCD.
-
-### First start
-
-The firmware reads the stock calibration from the last flash sector. If none is found, the
-output stays locked ("No calibration found!").
-
-Power the device from the USB-PD charger first, then connect the micro-USB data cable. With
-the PC connected first, some chargers only offer up to 12 V.
+**Going back:** the stock USB bootloader stays on the device, so you can always install
+another firmware the same way. [Joy-it](https://joy-it.net/products/JT-PSM01) sells the
+same supply as **JT-PSM01** and publishes its firmware (`APP_JT-PSM01_V1.0.1_260709.bin`).
+It is functionally identical to the FNIRSI firmware (adds German instead of Chinese, and
+reports itself as "JT-PSM01" over USB), so it is an easy way back to a stock firmware.
 
 ## USB / SCPI
 
@@ -279,6 +238,53 @@ supply rail.
 | `0x08007800–0x0803EFFF` | this firmware |
 | `0x0803F000–0x0803F7FF` | this firmware's settings and calibration |
 | `0x0803F800–0x0803FFFF` | stock settings and factory calibration, never written |
+
+## Development
+
+### Build
+
+```sh
+rustup show                       # installs the pinned toolchain (rust-toolchain.toml)
+cargo fw --features power         # firmware, release build
+arm-none-eabi-objcopy -O binary target/thumbv7em-none-eabi/release/dps-fw APP_DPS-150_OPEN.bin
+python3 tools/check_image.py APP_DPS-150_OPEN.bin
+```
+
+Without `--features power` the firmware builds without the power stage driver. The output
+then cannot be switched on at all, which is handy for UI work. No hardware is needed for
+UI work either: `cargo sim target/sim` renders all screens into PPM files.
+
+### Flash via SWD
+
+![SWD header](docs/images/swd_header.png)
+
+The SWD header (P2: VDD, CLK, DIO, GND) and a UART header (P3) are next to the MCU.
+
+```sh
+tools/flash.sh APP_DPS-150_OPEN.bin    # OpenOCD + CMSIS-DAP probe (e.g. Raspberry Pi Debug Probe)
+probe-rs attach --chip AT32F415CCT7 target/thumbv7em-none-eabi/release/dps-fw   # defmt log
+```
+
+`flash.sh`:
+
+- erases only the sectors of the image and switches the output stage off before touching
+  the flash;
+- never touches the bootloader or the calibration sector.
+
+`probe-rs run` cannot reset and halt this chip without an nRST line, so flashing goes
+through OpenOCD.
+
+With a probe's UART wire connected, the device is back-fed and the USB bootloader does not
+start: remove that wire before using the bootloader.
+
+### Notes
+
+- The stock bootloader writes the copied file to `0x08007800`, the address this firmware is
+  linked for, and only erases the sectors the image covers.
+- At start the firmware reads the stock calibration from the last flash sector. If none is
+  found, the output stays locked ("No calibration found!").
+- Power the device from the USB-PD charger first, then connect the micro-USB data cable.
+  With the PC connected first, some chargers only offer up to 12 V.
 
 ## Repository layout
 
