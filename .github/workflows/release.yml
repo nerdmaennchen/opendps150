@@ -1,0 +1,65 @@
+# Builds the firmware for a version tag (v1.2.3) and publishes it as a GitHub release with
+# APP_DPS-150_OPEN.bin, the file users copy onto the bootloader drive.
+# Run it by hand ("Run workflow") to (re)build the release of a tag that already exists.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build and release, e.g. v0.2.0"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      BIN: APP_DPS-150_OPEN.bin
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+
+      - name: Tag matches the firmware version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' dps-fw/Cargo.toml | head -1)
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::tag $TAG does not match dps-fw version $version"
+            exit 1
+          fi
+
+      - name: Toolchain (from rust-toolchain.toml)
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
+          sudo apt-get update -q
+          sudo apt-get install -y -q binutils-arm-none-eabi
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Tests
+        run: cargo test -p dps-core
+
+      - name: Firmware
+        run: |
+          cargo fw --features power
+          arm-none-eabi-objcopy -O binary target/thumbv7em-none-eabi/release/dps-fw "$BIN"
+          python3 tools/check_image.py "$BIN"
+          sha256sum "$BIN" > "$BIN.sha256"
+
+      - name: GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: opendps150 ${{ env.TAG }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            ${{ env.BIN }}
+            ${{ env.BIN }}.sha256
