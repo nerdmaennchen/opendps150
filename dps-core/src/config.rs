@@ -9,9 +9,10 @@ use crate::stock::Limits;
 
 pub const MAGIC: &[u8; 4] = b"DPSC";
 /// 2: presets appended, 3: voltage calibrations per input level appended,
-/// 4: protection limits and backlight brightness appended
+/// 4: protection limits and backlight brightness appended,
+/// 5: auto-off time appended
 /// (older records are still read, without the newer parts)
-pub const VERSION: u16 = 4;
+pub const VERSION: u16 = 5;
 /// v1: 4 segmented (8 f32) + 4 single (2 f32) calibrations + v_mv, i_ma, pd_v, flags (u32 each)
 const PAYLOAD_LEN_V1: usize = 4 * 8 * 4 + 4 * 2 * 4 + 4 * 4;
 /// v2: v1 + `N_PRESETS` x (v_mv, i_ma)
@@ -19,7 +20,9 @@ const PAYLOAD_LEN_V2: usize = PAYLOAD_LEN_V1 + N_PRESETS * 2 * 4;
 /// v3: v2 + per `VIN_LEVELS` entry: u32 present flag + 6 segments (k, d)
 const PAYLOAD_LEN_V3: usize = PAYLOAD_LEN_V2 + VIN_LEVELS.len() * (4 + 6 * 2 * 4);
 /// v4: v3 + u32 limits present flag + 5 f32 limits + u32 brightness
-pub const PAYLOAD_LEN: usize = PAYLOAD_LEN_V3 + 4 + 5 * 4 + 4;
+const PAYLOAD_LEN_V4: usize = PAYLOAD_LEN_V3 + 4 + 5 * 4 + 4;
+/// v5: v4 + u32 auto-off minutes
+pub const PAYLOAD_LEN: usize = PAYLOAD_LEN_V4 + 4;
 pub const RECORD_LEN: usize = 8 + PAYLOAD_LEN + 4;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,7 +41,13 @@ pub struct Config {
     pub limits: Option<Limits>,
     /// backlight 1..=14 (0: default; older records)
     pub brightness: u8,
+    /// display sleep after this many minutes with the output off (0 = never);
+    /// `AUTO_OFF_DEFAULT_MIN` in records before version 5
+    pub auto_off_min: u16,
 }
+
+/// Auto-off time of records without one (and of a fresh device).
+pub const AUTO_OFF_DEFAULT_MIN: u16 = 5;
 
 /// Who may switch the output. The RUN key can always switch it off (local emergency off).
 /// Stored inverted in `Config::flags` so that 0 (older records) means "everything allowed".
@@ -302,6 +311,7 @@ impl Config {
             w.f32(v);
         }
         w.u32(self.brightness as u32);
+        w.u32(self.auto_off_min as u32);
         let end = 8 + PAYLOAD_LEN;
         let crc = crc32(&out[..end]);
         out[end..end + 4].copy_from_slice(&crc.to_le_bytes());
@@ -317,6 +327,7 @@ impl Config {
             1 => PAYLOAD_LEN_V1,
             2 => PAYLOAD_LEN_V2,
             3 => PAYLOAD_LEN_V3,
+            4 => PAYLOAD_LEN_V4,
             VERSION => PAYLOAD_LEN,
             _ => return Err(LoadError::BadVersion(version)),
         };
@@ -372,7 +383,8 @@ impl Config {
             }
             brightness = r.u32().min(14) as u8;
         }
-        Ok(Self { calibration, setpoint, pd_volts, flags, presets, vin_cal, limits, brightness })
+        let auto_off_min = if version >= 5 { r.u32().min(u16::MAX as u32) as u16 } else { AUTO_OFF_DEFAULT_MIN };
+        Ok(Self { calibration, setpoint, pd_volts, flags, presets, vin_cal, limits, brightness, auto_off_min })
     }
 }
 
@@ -394,7 +406,7 @@ mod tests {
         vin_cal[3] = Some(vc);
         presets[5] = Setpoints { v_mv: 30000, i_ma: 5100 };
         Config { calibration, setpoint: Setpoints { v_mv: 3300, i_ma: 250 }, pd_volts: 15, flags: 0, presets: Some(presets), vin_cal,
-            limits: Some(Limits { ovp_v: 12.5, ocp_a: 2.0, opp_w: 60.0, otp_c: 70.0, lvp_v: 6.0 }), brightness: 9 }
+            limits: Some(Limits { ovp_v: 12.5, ocp_a: 2.0, opp_w: 60.0, otp_c: 70.0, lvp_v: 6.0 }), brightness: 9, auto_off_min: 15 }
     }
 
     /// The current record cut down to an older version (header and CRC fixed up).
@@ -413,11 +425,13 @@ mod tests {
         let c = sample();
         assert_eq!(
             Config::from_bytes(&older(&c, 1, PAYLOAD_LEN_V1)),
-            Ok(Config { presets: None, vin_cal: [None; 4], limits: None, brightness: 0, ..c })
+            Ok(Config { presets: None, vin_cal: [None; 4], limits: None, brightness: 0, auto_off_min: AUTO_OFF_DEFAULT_MIN, ..c })
         );
-        let v3 = Config { limits: None, brightness: 0, ..c };
+        let v4 = Config { auto_off_min: AUTO_OFF_DEFAULT_MIN, ..c };
+        let v3 = Config { limits: None, brightness: 0, ..v4 };
         assert_eq!(Config::from_bytes(&older(&c, 2, PAYLOAD_LEN_V2)), Ok(Config { vin_cal: [None; 4], ..v3 }));
         assert_eq!(Config::from_bytes(&older(&c, 3, PAYLOAD_LEN_V3)), Ok(v3));
+        assert_eq!(Config::from_bytes(&older(&c, 4, PAYLOAD_LEN_V4)), Ok(v4));
     }
 
     #[test]

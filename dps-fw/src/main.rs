@@ -78,6 +78,14 @@ core::arch::global_asm!(
 const PB1_CV_THRESHOLD: f32 = 2.8;
 /// U/I are stored once they stayed unchanged this long (encoder turns come in bursts)
 const SP_SAVE_DELAY_MS: u32 = 2000;
+/// Selectable auto-off times in minutes (0 = never) and their labels.
+const AUTO_OFF_STEPS: [(u16, &str); 8] =
+    [(0, "Never"), (1, "1 min"), (2, "2 min"), (5, "5 min"), (10, "10 min"), (15, "15 min"), (30, "30 min"), (60, "60 min")];
+
+/// Index of the `AUTO_OFF_STEPS` entry closest to `min`.
+fn auto_off_index(min: u16) -> usize {
+    (0..AUTO_OFF_STEPS.len()).min_by_key(|&k| (AUTO_OFF_STEPS[k].0 as i32 - min as i32).abs()).unwrap_or(0)
+}
 
 /// The stock settings/calibration page, read-only.
 fn stock_settings() -> Option<StockSettings> {
@@ -139,7 +147,7 @@ fn step_volume(v: u8, dir: i32, wrap: bool) -> u8 {
 
 /// Settings pages and their number of rows.
 const SETTING_TABS: [&str; 5] = ["Power", "Output", "Sound", "System", "About"];
-const SETTING_ROWS: [usize; 5] = [5, 5, 4, 3, 0];
+const SETTING_ROWS: [usize; 5] = [5, 5, 4, 4, 0];
 /// Backlight levels (like the stock menu: 14).
 const BRIGHTNESS_MAX: u8 = 14;
 
@@ -192,6 +200,7 @@ fn main() -> ! {
     let mut pd_saved: Option<u32> = None;
     let mut alarm_tone = 0usize;
     let mut usb_gnd_notice = true;
+    let mut auto_off_min = config::AUTO_OFF_DEFAULT_MIN;
     // presets: our record, else the stock ones, else a few common values
     let mut presets: [Setpoints; N_PRESETS] = match settings.as_ref() {
         Some(st) => st.presets.map(|p| Setpoints::from_float(p.v, p.i)),
@@ -214,6 +223,7 @@ fn main() -> ! {
                 presets = p;
             }
             cal_user = true;
+            auto_off_min = cfg.auto_off_min;
             policy = OutputPolicy::from_flags(cfg.flags);
             usb_gnd_notice = cfg.flags & config::NO_USB_GROUND_NOTICE == 0;
             ui = ui_from_flags(cfg.flags).min(CLASSIC);
@@ -305,16 +315,44 @@ fn main() -> ! {
     let mut next_hist = 0u32;
     let mut plot_dirty = true;
     let (mut energy_wh, mut charge_ah, mut on_ms) = (0.0f32, 0.0f32, 0u32);
+    // auto-off: display asleep, and the time of the last activity (key, encoder, SCPI,
+    // output on)
+    let mut asleep = false;
+    let mut active_at = 0u32;
 
     loop {
+        if asleep {
+            // nothing to draw: wait for the next interrupt (SysTick, ADC, USB, encoder)
+            cortex_m::asm::wfi();
+        }
         let now = clock::millis();
 
         // ---------------- input
         let ev = debounce.update(board::keys_pressed(), now);
-        let pressed = ev.pressed & ((1 << board::KEY_COUNT) - 1) & !(1 << Key::UsbVbus as u32);
+        let mut pressed = ev.pressed & ((1 << board::KEY_COUNT) - 1) & !(1 << Key::UsbVbus as u32);
         let detent = board::encoder_raw().div_euclid(board::ENCODER_STEPS_PER_DETENT);
-        let turned = detent - detent_prev;
+        let mut turned = detent - detent_prev;
         detent_prev = detent;
+
+        if pressed != 0 || turned != 0 || output_on() {
+            active_at = now;
+            if asleep {
+                // the key or turn that wakes the display does nothing else
+                pressed = 0;
+                turned = 0;
+                asleep = false;
+                lcd.wake();
+                board::backlight(brightness as u32);
+                redraw = true;
+                plot_dirty = true;
+                defmt::info!("display awake");
+            }
+        } else if !asleep && auto_off_min > 0 && now.wrapping_sub(active_at) >= auto_off_min as u32 * 60_000 {
+            asleep = true;
+            board::backlight(0);
+            lcd.sleep();
+            defmt::info!("auto-off: display asleep");
+        }
 
         if pressed != 0 && !buzzer::is_playing() {
             buzzer::click(&sounds::CLICK);
@@ -509,6 +547,12 @@ fn main() -> ! {
                                     buzzer::alarm(sounds::ALARMS[alarm_tone].1);
                                 }
                                 (3, 0) => ui = (ui as i32 + dir).rem_euclid(CLASSIC as i32 + 1) as u8,
+                                (3, 2) => {
+                                    let n = AUTO_OFF_STEPS.len() as i32;
+                                    let k = auto_off_index(auto_off_min) as i32 + dir;
+                                    let k = if wrap { k.rem_euclid(n) } else { k.clamp(0, n - 1) };
+                                    auto_off_min = AUTO_OFF_STEPS[k as usize].0;
+                                }
                                 (3, 1) => {
                                     brightness = if wrap {
                                         brightness % BRIGHTNESS_MAX + 1
@@ -580,6 +624,7 @@ fn main() -> ! {
 
         // ---------------- SCPI over USB
         while let Some(line) = usb::take_line() {
+            active_at = now;
             let Ok(text) = core::str::from_utf8(&line) else { continue };
             let mut out: heapless::String<256> = heapless::String::new();
             for part in scpi::split(text) {
@@ -747,7 +792,7 @@ fn main() -> ! {
                     Command::CalSave | Command::Save => {
                         if output_on() {
                             scpi_error = Some(scpi::Error::SettingsConflict);
-                        } else if save_config(cal_base, &vin_cal, sp, PdVoltage::ALL[pd_idx].volts(), policy, ui, alarm_tone, &presets, limits, brightness, usb_gnd_notice).is_err() {
+                        } else if save_config(cal_base, &vin_cal, sp, PdVoltage::ALL[pd_idx].volts(), policy, ui, alarm_tone, &presets, limits, brightness, usb_gnd_notice, auto_off_min).is_err() {
                             scpi_error = Some(scpi::Error::Execution);
                         } else {
                             cal_user = true;
@@ -868,7 +913,7 @@ fn main() -> ! {
         }
 
         // ---------------- screen
-        if redraw {
+        if redraw && !asleep {
             match screen {
                 Screen::Main if ui == CLASSIC => main_screen.draw_static(&mut lcd, limits.as_ref()),
                 Screen::Main => dash.invalidate(),
@@ -886,6 +931,7 @@ fn main() -> ! {
             sec_prev = u32::MAX;
         }
         match screen {
+            _ if asleep => {} // display off: draw nothing
             Screen::Main if ui == CLASSIC => {
                 if sp_dirty {
                     let view = editor.preset_mode.then(|| presets[editor.preset as usize]);
@@ -941,6 +987,7 @@ fn main() -> ! {
                         3 => &[
                             Item { label: "Display theme", widget: Widget::Value(ui_name) },
                             Item { label: "Brightness", widget: Widget::Level(brightness as usize, BRIGHTNESS_MAX as usize) },
+                            Item { label: "Auto off", widget: Widget::Value(AUTO_OFF_STEPS[auto_off_index(auto_off_min)].1) },
                             Item { label: "Diagnostics", widget: Widget::Open },
                         ],
                         _ => &[],
@@ -1067,6 +1114,7 @@ fn main() -> ! {
             }
             let notice = notice.filter(|n| now.wrapping_sub(n.0) as i32 <= 0);
             match screen {
+                _ if asleep => {} // display off: draw nothing
                 Screen::Main if ui != CLASSIC => {
                     let st = output_state(&pins);
                     let fault = match (notice, st) {
@@ -1129,6 +1177,7 @@ fn main() -> ! {
             sec_prev = sec;
             let pins = adc::pin_volts_slow();
             match screen {
+                _ if asleep => {} // display off: draw nothing
                 Screen::Main if ui == CLASSIC => main_screen.draw_status(&mut lcd, ntc_celsius(pins[3]), updates_per_s),
                 Screen::Main => {}
                 Screen::Diag => diag.draw_uptime(&mut lcd, sec),
@@ -1139,7 +1188,7 @@ fn main() -> ! {
             // deferred settings save: flash erase stalls the CPU, so only with the output off
             if save_pending && !output_on() {
                 save_pending = false;
-                if save_config(cal_base, &vin_cal, sp, PdVoltage::ALL[pd_idx].volts(), policy, ui, alarm_tone, &presets, limits, brightness, usb_gnd_notice).is_ok() {
+                if save_config(cal_base, &vin_cal, sp, PdVoltage::ALL[pd_idx].volts(), policy, ui, alarm_tone, &presets, limits, brightness, usb_gnd_notice, auto_off_min).is_ok() {
                     sp_stored = sp;
                 }
             }
@@ -1195,6 +1244,7 @@ fn save_config(
     limits: Option<dps_core::stock::Limits>,
     brightness: u8,
     usb_gnd_notice: bool,
+    auto_off_min: u16,
 ) -> Result<(), flash::Error> {
     let Some(c) = calibration else { return Ok(()) };
     let cfg = Config { calibration: c, setpoint: sp, pd_volts, flags: sound_flags(ui_to_flags(policy.to_flags(0), ui), alarm_tone)
@@ -1203,6 +1253,7 @@ fn save_config(
         vin_cal: *vin_cal,
         limits,
         brightness,
+        auto_off_min,
     };
     let r = flash::write_sector(&cfg.to_bytes());
     match r {

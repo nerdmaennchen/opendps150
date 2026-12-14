@@ -90,8 +90,12 @@ the output would briefly see every preset in between.
   - Volume of tones and alarms.
   - Key click.
   - Alarm tone (5 choices) and alarm volume.
-- **System:** display theme, brightness (14 levels), diagnostics screen (keys, encoder, ADC
-  pins; `<` `>` change the USB-PD request).
+- **System:** display theme, brightness (14 levels), auto off, diagnostics screen (keys,
+  encoder, ADC pins; `<` `>` change the USB-PD request).
+  - **Auto off:** after this time with the output off and no key, encoder or SCPI
+    activity, the display and backlight switch off (never, 1 to 60 min, default 5 min).
+    Any key or encoder turn wakes it; that first press does nothing else. Switching the
+    output on over USB wakes it as well. USB/SCPI keeps working while it is dark.
 - **About:** firmware version, serial number, active calibration, input voltage.
 
 ![Diagnostics](docs/images/diagnostics.png)

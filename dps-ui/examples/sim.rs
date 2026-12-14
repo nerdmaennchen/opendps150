@@ -201,6 +201,7 @@ fn main() -> std::io::Result<()> {
                 &[
                     Item { label: "Display theme", widget: Widget::Value("Neon Cyan") },
                     Item { label: "Brightness", widget: Widget::Level(10, 14) },
+                    Item { label: "Auto off", widget: Widget::Value("5 min") },
                     Item { label: "Diagnostics", widget: Widget::Open },
                 ],
                 &[],

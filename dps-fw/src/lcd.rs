@@ -86,6 +86,21 @@ impl Lcd {
         self.fill(0, 0, dps_ui::canvas::WIDTH, dps_ui::canvas::HEIGHT, 0);
     }
 
+    /// Display off and controller in sleep mode (frame memory is kept). Waits the 120 ms the
+    /// ST7789 needs before a following sleep out.
+    pub fn sleep(&mut self) {
+        self.command(0x28); // display off
+        self.command(0x10); // sleep in
+        delay_ms(120);
+    }
+
+    /// Back from `sleep`: sleep out, display on. The caller redraws the screen.
+    pub fn wake(&mut self) {
+        self.command(0x11); // sleep out
+        delay_ms(5);
+        self.command(0x29); // display on
+    }
+
     fn wait_idle(&self) {
         while self.spi.sts().read().tdbe().bit_is_clear() {}
         while self.spi.sts().read().bf().bit_is_set() {}
