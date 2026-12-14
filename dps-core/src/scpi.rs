@@ -41,6 +41,9 @@
 //! | `PRESet<n>:CURRent <A>` / `?`     | preset current                            |
 //! | `PRESet<n>:LOAD`                  | preset -> setpoint (like `>` on the device) |
 //!
+//! | `SYSTem:BOOTloader`              | stock USB bootloader (USB drive for a firmware file); output must be off |
+//! | `SYSTem:DEBug:READ? <addr>`      | 64 bytes of internal flash from `addr` (hex or decimal) as hex |
+//!
 //! Preset changes over SCPI are kept in RAM until `SYSTem:SAVE`.
 //!
 //! Several commands per line are separated by `;`.
@@ -94,6 +97,10 @@ pub enum Command {
     SetDither(bool),
     /// `SYSTem:DEBug:RAMP <V/s>`: downward slew limit of the voltage setpoint (0 = off)
     SetRamp(f32),
+    /// `SYSTem:BOOTloader`: restart into the stock USB bootloader
+    EnterBootloader,
+    /// `SYSTem:DEBug:READ? <addr>`: `READ_LEN` bytes of internal flash (read only)
+    ReadFlash(u32),
     SetCal(CalItem, u8, f32, f32),
     GetCal(CalItem, u8),
     CalSave,
@@ -116,6 +123,22 @@ pub enum Command {
     LoadPreset(u8),
     SetLimit(LimitItem, f32),
     GetLimit(LimitItem),
+}
+
+/// Internal flash readable by `SYSTem:DEBug:READ?` (bootloader, firmware, settings).
+pub const FLASH_START: u32 = 0x0800_0000;
+pub const FLASH_END: u32 = 0x0804_0000;
+/// Bytes per `SYSTem:DEBug:READ?` reply.
+pub const READ_LEN: u32 = 64;
+
+/// Unsigned integer, `0x` hex or decimal (exact, unlike `number`).
+fn integer(arg: &str) -> Result<u32, Error> {
+    let a = arg.trim();
+    let r = match a.strip_prefix("0x").or_else(|| a.strip_prefix("0X")) {
+        Some(h) => u32::from_str_radix(h, 16),
+        None => a.parse(),
+    };
+    r.map_err(|_| Error::DataType)
 }
 
 /// What `PRESet<n>?` reports.
@@ -399,6 +422,9 @@ pub fn parse(cmd: &str) -> Result<Command, Error> {
             return if query { no_arg(Command::GetPerm(perm)) } else { Ok(Command::SetPerm(perm, boolean(need_arg(arg)?)?)) };
         }
     }
+    if path(nodes, &["SYSTem", "BOOTloader"]) && !query {
+        return no_arg(Command::EnterBootloader);
+    }
     if path(nodes, &["SYSTem", "SAVE"]) && !query {
         return no_arg(Command::Save);
     }
@@ -428,6 +454,14 @@ pub fn parse(cmd: &str) -> Result<Command, Error> {
     }
     if path(nodes, &["OUTPut", "[STATe]"]) {
         return if query { no_arg(Command::GetOutput) } else { Ok(Command::SetOutput(boolean(need_arg(arg)?)?)) };
+    }
+    if path(nodes, &["SYSTem", "DEBug", "READ"]) && query {
+        let a = integer(need_arg(arg)?)?;
+        return if a >= FLASH_START && a.checked_add(READ_LEN).is_some_and(|e| e <= FLASH_END) {
+            Ok(Command::ReadFlash(a))
+        } else {
+            Err(Error::OutOfRange)
+        };
     }
     if query {
         let m = |p: &[&str]| path(nodes, p);
@@ -570,6 +604,17 @@ mod tests {
         assert_eq!(parse("SYST:ERR?"), Ok(Command::GetError));
         assert_eq!(parse("SYST:DEB:SEQ 2"), Ok(Command::SetOnSequence(2)));
         assert_eq!(parse("SYST:DEB:DITH 0"), Ok(Command::SetDither(false)));
+        assert_eq!(parse("SYST:DEB:READ? 0x08000000"), Ok(Command::ReadFlash(0x0800_0000)));
+        assert_eq!(parse("syst:debug:read? 134248448"), Ok(Command::ReadFlash(0x0800_7800)));
+        assert_eq!(parse("SYST:DEB:READ? 0x0803FFC0"), Ok(Command::ReadFlash(0x0803_FFC0)));
+        assert_eq!(parse("SYST:DEB:READ? 0x0803FFC1"), Err(Error::OutOfRange));
+        assert_eq!(parse("SYST:DEB:READ? 0x20000000"), Err(Error::OutOfRange));
+        assert_eq!(parse("SYST:DEB:READ? 0xZZ"), Err(Error::DataType));
+        assert_eq!(parse("SYST:DEB:READ?"), Err(Error::MissingParameter));
+        assert_eq!(parse("SYST:BOOT"), Ok(Command::EnterBootloader));
+        assert_eq!(parse("system:bootloader"), Ok(Command::EnterBootloader));
+        assert_eq!(parse("SYST:BOOT 1"), Err(Error::ParameterNotAllowed));
+        assert_eq!(parse("SYST:BOOT?"), Err(Error::UndefinedHeader));
         assert_eq!(parse("CAL:VSET 0,555.727,-31.37"), Ok(Command::SetCal(CalItem::VSet, 0, 555.727, -31.37)));
         assert_eq!(parse("cal:imeas? 1"), Ok(Command::GetCal(CalItem::IMeas, 1)));
         assert_eq!(parse("CAL:SAVE"), Ok(Command::CalSave));

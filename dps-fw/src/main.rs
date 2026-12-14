@@ -12,6 +12,7 @@
 
 mod adc;
 mod board;
+mod bootloader;
 mod buzzer;
 mod clock;
 mod flash;
@@ -623,6 +624,7 @@ fn main() -> ! {
         }
 
         // ---------------- SCPI over USB
+        let mut enter_bootloader = false;
         while let Some(line) = usb::take_line() {
             active_at = now;
             let Ok(text) = core::str::from_utf8(&line) else { continue };
@@ -637,7 +639,7 @@ fn main() -> ! {
                 };
                 let pins = adc::pin_volts_slow();
                 let m = convert(&pins, calibration.as_ref(), sp.volts());
-                let mut reply: heapless::String<96> = heapless::String::new();
+                let mut reply: heapless::String<160> = heapless::String::new();
                 use core::fmt::Write as _;
                 let _ = match cmd {
                     Command::Idn => {
@@ -891,6 +893,22 @@ fn main() -> ! {
                         let _ = n;
                         Ok(())
                     }
+                    Command::EnterBootloader => {
+                        if output_on() {
+                            scpi_error = Some(scpi::Error::SettingsConflict);
+                        } else if !bootloader::is_known() {
+                            defmt::warn!("unknown bootloader: not entering it");
+                            scpi_error = Some(scpi::Error::Execution);
+                        } else {
+                            enter_bootloader = true;
+                        }
+                        Ok(())
+                    }
+                    Command::ReadFlash(addr) => {
+                        // range checked by the parser: inside the internal flash
+                        let b = unsafe { core::slice::from_raw_parts(addr as *const u8, scpi::READ_LEN as usize) };
+                        b.iter().try_for_each(|x| write!(reply, "{:02X}", x))
+                    }
                     Command::GetError => {
                         let r = match scpi_error.take() {
                             Some(e) => write!(reply, "{},\"{}\"", e.code(), e.message()),
@@ -910,6 +928,16 @@ fn main() -> ! {
                 let _ = out.push('\n');
                 usb::write(out.as_bytes());
             }
+        }
+
+        if enter_bootloader && !output_on() {
+            // store what is still pending: after the update the bootloader starts us again
+            if save_pending || sp != sp_stored {
+                let _ = save_config(cal_base, &vin_cal, sp, PdVoltage::ALL[pd_idx].volts(), policy, ui, alarm_tone, &presets, limits, brightness, usb_gnd_notice, auto_off_min);
+            }
+            defmt::info!("entering the stock bootloader");
+            clock::delay_ms(100); // let USB send what is queued
+            bootloader::enter();
         }
 
         // ---------------- screen
