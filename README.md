@@ -121,8 +121,9 @@ the output would briefly see every preset in between.
 5. Copy `APP_DPS-150_OPEN.bin` onto that drive with your file manager.
 6. Unplug the device and plug it back in. It starts with the new firmware.
 
-**Updating a running opendps150:** instead of steps 2 and 3, send `SYSTem:BOOTloader` over
-USB/SCPI with the output off. The device restarts into the USB drive mode. This works only
+**Updating a running opendps150:** `dps150 update` (see [dps-host](dps-host/README.md))
+or the web UI's update buttons do all of this. By hand: instead of steps 2 and 3, send
+`SYSTem:BOOTloader` over USB/SCPI with the output off. The device restarts into the USB drive mode. This works only
 with the stock bootloader this was developed against; with any other one the command answers
 with an error and does nothing.
 

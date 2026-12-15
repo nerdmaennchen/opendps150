@@ -4,6 +4,7 @@
 pub mod backend;
 pub mod calibrate;
 pub mod device;
+pub mod firmware;
 pub mod mcp;
 pub mod tui;
 pub mod web;

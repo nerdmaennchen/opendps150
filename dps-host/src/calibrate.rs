@@ -94,7 +94,7 @@ fn prompt(text: &str) -> Result<String> {
     Ok(line)
 }
 
-fn confirm(text: &str) -> Result<bool> {
+pub fn confirm(text: &str) -> Result<bool> {
     Ok(prompt(&format!("{text} [y/N] "))?.trim().eq_ignore_ascii_case("y"))
 }
 

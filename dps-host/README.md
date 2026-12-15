@@ -24,7 +24,17 @@ dps150 preset list | preset set 2 -u 3.3 -i 0.1 | preset load 2
 dps150 save                          # setpoint + presets into the device flash (output off)
 dps150 scpi "*IDN?" "MEAS:ALL?"      # raw SCPI
 dps150 alias 1 bench                 # name a device (stored in ~/.config/dps150/aliases)
+dps150 update --check                # installed firmware and the latest release
+dps150 update                        # install the latest release from GitHub
+dps150 update APP_DPS-150_OPEN.bin   # install an image file
 ```
+
+`update` needs the output off. The device switches to its USB bootloader, the image is
+copied onto the bootloader's drive (Linux: mounted with `udisksctl`), the bootloader
+programs it and starts it again (about 15 s; calibration and settings stay). A device that
+is already in bootloader mode (HOME held at power-on, e.g. still with the stock firmware)
+is written with `dps150 update --drive [MOUNT_POINT]`. The web UI has the same on every
+device card ("Update from file…", "Update to …").
 
 With several devices, choose with `-d/--device`: alias, serial number (or a unique suffix
 of at least 4 characters), port, index from `dps150 list`, `all`, or a comma separated

@@ -10,6 +10,12 @@
 //! | POST   | /api/devices/{id}/presets/{n}/load|                          |
 //! | POST   | /api/devices/{id}/save            |                          |
 //! | POST   | /api/devices/{id}/scpi            | `{"command": "MEAS:ALL?"}` |
+//! | POST   | /api/devices/{id}/firmware        | the image (`application/octet-stream`) |
+//! | POST   | /api/devices/{id}/firmware/latest | (downloads the latest GitHub release) |
+//! | GET    | /api/firmware/latest              | latest release: `{"tag", "url", "size"}` |
+//!
+//! A firmware update answers when the device is back (up to about a minute) with
+//! `{"old_version": .., "new_version": ..}`.
 //!
 //! Errors: HTTP 400 with `{"error": "..."}`.
 
@@ -17,6 +23,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use anyhow::Result;
+use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
@@ -24,6 +31,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 
 use crate::backend::{Backend, ErrorBody, OutputBody, ScpiBody, ScpiReply, SetBody};
+use crate::firmware;
 
 type Shared = Arc<dyn Backend>;
 
@@ -89,6 +97,24 @@ pub fn router(b: Shared) -> Router {
                 blocking(b, move |b| b.scpi(&id, &c.command).map(|reply| ScpiReply { reply }))
             }),
         )
+        .route(
+            "/api/devices/{id}/firmware",
+            post(|State(b): State<Shared>, Path(id): Path<String>, image: Bytes| {
+                blocking(b, move |b| b.update_firmware(&id, &image, &|m| eprintln!("update {id}: {m}")))
+            }),
+        )
+        .route(
+            "/api/devices/{id}/firmware/latest",
+            post(|State(b): State<Shared>, Path(id): Path<String>| {
+                blocking(b, move |b| {
+                    let r = firmware::latest_release()?;
+                    eprintln!("update {id}: downloading {}", r.tag);
+                    let image = firmware::download(&r)?;
+                    b.update_firmware(&id, &image, &|m| eprintln!("update {id}: {m}"))
+                })
+            }),
+        )
+        .route("/api/firmware/latest", get(|State(b): State<Shared>| blocking(b, |_| firmware::latest_release())))
         .with_state(b)
 }
 

@@ -634,8 +634,8 @@ mod tests {
             temp_c: Some(27.3),
         };
         vec![
-            DeviceView { id: "0195210E7478000005103704".into(), port: "/dev/ttyACM0".into(), alias: Some("bench".into()), status: Some(st(true, 12.0, 0.512)), error: None },
-            DeviceView { id: "0195210E7478000005109999".into(), port: "/dev/ttyACM1".into(), alias: None, status: Some(st(false, 5.0, 0.0)), error: None },
+            DeviceView { id: "0195210E7478000005103704".into(), port: "/dev/ttyACM0".into(), alias: Some("bench".into()), status: Some(st(true, 12.0, 0.512)), error: None, version: None },
+            DeviceView { id: "0195210E7478000005109999".into(), port: "/dev/ttyACM1".into(), alias: None, status: Some(st(false, 5.0, 0.0)), error: None, version: None },
         ]
     }
 

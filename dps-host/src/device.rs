@@ -64,6 +64,8 @@ pub struct Preset {
 
 pub struct Device {
     pub info: PortInfo,
+    /// Firmware version from `*IDN?` when the port was opened
+    pub version: Option<String>,
     port: Box<dyn SerialPort>,
     rx: Vec<u8>,
 }
@@ -87,11 +89,12 @@ impl Device {
                     info.port
                 )
             })?;
-        let mut d = Self { info, port, rx: Vec::new() };
+        let mut d = Self { info, version: None, port, rx: Vec::new() };
         // a binary measurement stream left on by another client would garble the replies
         d.port.write_all(b"MEAS:STRE OFF\n")?;
         std::thread::sleep(Duration::from_millis(30));
         d.discard_input();
+        d.version = d.idn().ok().and_then(|r| idn_version(&r));
         Ok(d)
     }
 
@@ -179,6 +182,12 @@ impl Device {
     pub fn idn(&mut self) -> Result<String> {
         self.exec("*IDN?")
     }
+}
+
+/// Version field of an `*IDN?` reply (`opendps150,DPS-150,<serial>,<version>`).
+pub fn idn_version(idn: &str) -> Option<String> {
+    let v = idn.split(',').nth(3)?.trim();
+    (!v.is_empty()).then(|| v.to_string())
 }
 
 /// Validates a setpoint before it is sent.

@@ -1,12 +1,15 @@
 //! `dps150`: control FNIRSI DPS-150 power supplies (open firmware) over USB.
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 
 use dps_host::backend::{self, Backend, DeviceView, Local, Remote, select, select_one, short_id};
+use dps_host::calibrate::confirm;
+use dps_host::firmware::{self, Drive};
 
 #[derive(Parser)]
 #[command(
@@ -102,6 +105,26 @@ enum Cmd {
         #[arg(long)]
         save: bool,
         /// Do not ask (start immediately; does not save unless --save)
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Install a firmware image through the USB bootloader (output must be off)
+    #[command(after_help = "Without FILE the latest release is downloaded from GitHub. The device switches \
+                  to its USB bootloader (a USB drive), the image is copied onto it, the bootloader \
+                  programs it and starts it; calibration and settings stay. Linux mounts the drive \
+                  with udisksctl.\n\n\
+                  A device that is already in bootloader mode (HOME held at power-on, e.g. with the stock \
+                  firmware) is updated with --drive (found automatically, or give its mount point).")]
+    Update {
+        /// Firmware image (.bin)
+        file: Option<PathBuf>,
+        /// Only show the installed versions and the latest release
+        #[arg(long)]
+        check: bool,
+        /// Write to a device in bootloader mode: its drive (found automatically without a path)
+        #[arg(long, value_name = "MOUNT_POINT", num_args = 0..=1)]
+        drive: Option<Option<PathBuf>>,
+        /// Do not ask
         #[arg(short, long)]
         yes: bool,
     },
@@ -288,6 +311,7 @@ fn run() -> Result<()> {
             };
             dps_host::calibrate::run(b.clone(), id, dps_host::calibrate::Meter::parse(&meter)?, opts)?;
         }
+        Cmd::Update { file, check, drive, yes } => update(&b, sel, cli.remote.is_some(), file, check, drive, yes)?,
         Cmd::Tui { web } => {
             if let Some(addr) = web {
                 dps_host::web::spawn(b.clone(), addr)?;
@@ -296,6 +320,92 @@ fn run() -> Result<()> {
         }
         Cmd::Web { listen } => dps_host::web::serve(b, listen)?,
         Cmd::Mcp => dps_host::mcp::serve(b.as_ref())?,
+    }
+    Ok(())
+}
+
+fn update(
+    b: &Arc<dyn Backend>,
+    sel: Option<&str>,
+    remote: bool,
+    file: Option<PathBuf>,
+    check: bool,
+    drive: Option<Option<PathBuf>>,
+    yes: bool,
+) -> Result<()> {
+    let ask = |text: &str| -> Result<()> {
+        if !yes && !confirm(text)? {
+            bail!("cancelled");
+        }
+        Ok(())
+    };
+    if check {
+        for d in b.devices()? {
+            println!("{:<12} {:<13} firmware {}", d.name(), d.port, d.version.as_deref().unwrap_or("?"));
+        }
+        let r = firmware::latest_release()?;
+        println!("latest release: {} ({} bytes)", r.tag, r.size);
+        return Ok(());
+    }
+    let (image, what) = match &file {
+        Some(f) => {
+            let img = std::fs::read(f).with_context(|| format!("reading {}", f.display()))?;
+            (img, f.display().to_string())
+        }
+        None => {
+            let r = firmware::latest_release()?;
+            println!("downloading release {} ...", r.tag);
+            (firmware::download(&r)?, format!("release {}", r.tag))
+        }
+    };
+    let info = firmware::check_image(&image)?;
+    println!(
+        "{what}: {} bytes, reset vector {:#010x}{}",
+        info.size,
+        info.reset_vector,
+        if info.open_firmware { "" } else { " (not opendps150)" }
+    );
+
+    // a device already in bootloader mode: given explicitly, or the only DPS-150 around
+    let devs = if drive.is_some() { Vec::new() } else { b.devices()? };
+    let direct = match drive {
+        Some(Some(path)) => Some(Drive::at(&path)),
+        Some(None) => Some(firmware::find_drive()?.ok_or_else(|| anyhow!("no DPS-150 in bootloader mode found"))?),
+        None if devs.is_empty() && !remote => firmware::find_drive()?,
+        None => None,
+    };
+    if let Some(d) = direct {
+        if remote {
+            bail!("--drive works only on the machine the device is connected to");
+        }
+        ask(&format!("Install {what} through the bootloader drive {}?", d.describe()))?;
+        let _busy = firmware::lock()?;
+        firmware::write_image(&d, &image, &|m| println!("  {m}"))?;
+        println!("written: the bootloader programs the image and starts it (unplug and replug if nothing happens)");
+        return Ok(());
+    }
+
+    let ids = select(&devs, sel)?;
+    let mut failed = 0;
+    for id in &ids {
+        let d = devs.iter().find(|d| &d.id == id).unwrap();
+        let name = d.name();
+        let run = || -> Result<()> {
+            ask(&format!("Update {name} (firmware {}) with {what}?", d.version.as_deref().unwrap_or("?")))?;
+            let r = b.update_firmware(id, &image, &|m| println!("  {m}"))?;
+            match r.new_version {
+                Some(v) => println!("{name}: firmware {} -> {v}", r.old_version.as_deref().unwrap_or("?")),
+                None => println!("{name}: image installed"),
+            }
+            Ok(())
+        };
+        if let Err(e) = run() {
+            eprintln!("{name}: {e:#}");
+            failed += 1;
+        }
+    }
+    if failed > 0 {
+        bail!("{failed} of {} device(s) failed", ids.len());
     }
     Ok(())
 }

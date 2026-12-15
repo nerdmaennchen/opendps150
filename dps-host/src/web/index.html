@@ -49,6 +49,11 @@
   .presets button { padding: 4px 9px; font-size: 13px; }
   .err { color: var(--bad); font-size: 13px; margin-top: 8px; min-height: 1em; }
   .empty { color: var(--dim); padding: 40px 20px; }
+  .fw { border-top: 1px solid var(--line); padding-top: 10px; }
+  .fw button { padding: 4px 9px; font-size: 13px; }
+  .fw .newer { color: var(--ok); }
+  #upd { font-size: 13px; color: var(--amp); }
+  #upd.ok { color: var(--ok); } #upd.bad { color: var(--bad); }
   @media (max-width: 480px) { main { grid-template-columns: 1fr; padding: 12px; } .big { font-size: 32px; } }
 </style>
 </head>
@@ -56,6 +61,7 @@
 <header>
   <h1>DPS-150</h1>
   <span class="info" id="info">connecting…</span>
+  <span id="upd"></span>
   <button class="danger" id="alloff" title="Switch every output off">All outputs off</button>
 </header>
 <main id="devs"></main>
@@ -101,6 +107,12 @@ function card(d) {
       <button class="apply">Set</button>
     </div>
     <div class="row presets"></div>
+    <div class="row fw">
+      <span class="stat">firmware <b class="ver">?</b> <span class="newer"></span></span>
+      <button class="upfile" title="Install a firmware image (.bin) from this computer">Update from file…</button>
+      <button class="uplatest" title="Download the latest release from GitHub and install it">Update to latest</button>
+      <input class="fwfile" type="file" accept=".bin" hidden>
+    </div>
     <div class="err"></div>`;
   const c = {el, hist: [], presets: null, id: d.id};
   const err = (e) => { $(el, ".err").textContent = e ? e.message || e : ""; };
@@ -115,6 +127,10 @@ function card(d) {
   $(el, ".apply").onclick = apply;
   for (const s of [".nv", ".ni"]) $(el, s).onkeydown = (e) => { if (e.key === "Enter") apply(); };
   c.err = err; c.act = act;
+  const fi = $(el, ".fwfile");
+  $(el, ".upfile").onclick = () => { fi.value = ""; fi.click(); };
+  fi.onchange = () => { if (fi.files.length) updateFirmware(c, fi.files[0]); };
+  $(el, ".uplatest").onclick = () => updateFirmware(c, null);
   loadPresets(c);
   return c;
 }
@@ -181,6 +197,58 @@ function update(c, d) {
   draw(c);
 }
 
+// ---------------------------------------------------------------- firmware update
+let latest = null;              // latest GitHub release {tag, url, size}, if reachable
+let updating = false;
+
+function setUpd(text, cls) {
+  const u = document.getElementById("upd");
+  u.textContent = text; u.className = cls || "";
+}
+
+async function updateFirmware(c, file) {
+  if (updating) return;
+  const name = c.name || c.id.slice(-8);
+  const what = file ? file.name : (latest ? `release ${latest.tag}` : "the latest release");
+  if (c.on) { c.err("switch the output off first"); return; }
+  if (!confirm(`Install ${what} on ${name} (firmware ${c.version || "?"})?\n\n` +
+               "The device restarts through its USB bootloader; calibration and settings stay.")) return;
+  updating = true;
+  document.querySelectorAll(".upfile, .uplatest").forEach((b) => b.disabled = true);
+  setUpd(`updating ${name} with ${what} … (up to a minute, do not unplug)`);
+  try {
+    const path = `/api/devices/${c.id}/firmware` + (file ? "" : "/latest");
+    const r = await fetch(path, {
+      method: "POST",
+      headers: file ? {"Content-Type": "application/octet-stream"} : {},
+      body: file || undefined,
+    });
+    const j = await r.json().catch(() => null);
+    if (!r.ok) throw new Error(j && j.error ? j.error : r.statusText);
+    setUpd(j.new_version ? `${name}: firmware ${j.old_version || "?"} → ${j.new_version}`
+                         : `${name}: image installed`, "ok");
+  } catch (e) {
+    setUpd(`${name}: update failed: ${e.message}`, "bad");
+  } finally {
+    updating = false;
+    document.querySelectorAll(".upfile, .uplatest").forEach((b) => b.disabled = false);
+    poll();
+  }
+}
+
+function showVersion(c, d) {
+  c.version = d.version; c.name = d.alias || d.id.slice(-8);
+  $(c.el, ".ver").textContent = d.version || "?";
+  const newer = latest && d.version && latest.tag.replace(/^v/, "") !== d.version;
+  $(c.el, ".newer").textContent = newer ? `(${latest.tag} available)` : "";
+  const b = $(c.el, ".uplatest");
+  b.textContent = latest ? `Update to ${latest.tag}` : "Update to latest";
+  b.disabled = updating;
+  $(c.el, ".upfile").disabled = updating;
+}
+
+api("GET", "/firmware/latest").then((r) => { latest = r; }).catch(() => {});
+
 let polling = false;
 async function poll() {
   if (polling) return;
@@ -194,6 +262,7 @@ async function poll() {
       if (!cards.has(d.id)) { const c = card(d); cards.set(d.id, c); box.appendChild(c.el); }
       const c = cards.get(d.id);
       update(c, d);
+      showVersion(c, d);
     }
     for (const [id, c] of cards) if (!seen.has(id)) { c.el.remove(); cards.delete(id); }
     if (!devs.length) box.innerHTML = '<p class="empty">No DPS-150 with the open firmware connected.</p>';

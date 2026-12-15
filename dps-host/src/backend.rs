@@ -10,6 +10,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::device::{self, Device, N_PRESETS, PortInfo, Preset, Status, check_setpoint};
+use crate::firmware::{self, UpdateResult};
 
 /// One device as seen by the frontends.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -21,6 +22,9 @@ pub struct DeviceView {
     pub status: Option<Status>,
     /// set when the device did not answer
     pub error: Option<String>,
+    /// firmware version (`*IDN?`)
+    #[serde(default)]
+    pub version: Option<String>,
 }
 
 impl DeviceView {
@@ -46,6 +50,9 @@ pub trait Backend: Send + Sync {
     fn save(&self, id: &str) -> Result<()>;
     /// Raw SCPI line; returns the query replies.
     fn scpi(&self, id: &str, command: &str) -> Result<String>;
+    /// Installs a firmware image through the USB bootloader (output must be off) and waits
+    /// until the device is back. `log` receives progress messages.
+    fn update_firmware(&self, id: &str, image: &[u8], log: &dyn Fn(&str)) -> Result<UpdateResult>;
 }
 
 fn check_preset(n: u8) -> Result<()> {
@@ -200,13 +207,16 @@ impl Backend for Local {
         Ok(entries
             .iter()
             .map(|e| {
-                let st = with_entry(e, |d| d.status());
+                let st = with_entry(e, |d| Ok((d.status()?, d.version.clone())));
+                let error = st.as_ref().err().map(|x| format!("{x:#}"));
+                let (status, version) = st.map_or((None, None), |(s, v)| (Some(s), v));
                 DeviceView {
                     id: e.info.serial.clone(),
                     port: e.info.port.clone(),
                     alias: aliases.get(&e.info.serial).cloned(),
-                    error: st.as_ref().err().map(|x| format!("{x:#}")),
-                    status: st.ok(),
+                    error,
+                    status,
+                    version,
                 }
             })
             .collect())
@@ -245,6 +255,65 @@ impl Backend for Local {
     fn scpi(&self, id: &str, command: &str) -> Result<String> {
         self.with(id, |d| d.exec(command))
     }
+
+    fn update_firmware(&self, id: &str, image: &[u8], log: &dyn Fn(&str)) -> Result<UpdateResult> {
+        let info = firmware::check_image(image)?;
+        let _busy = firmware::lock()?;
+        if let Some(d) = firmware::find_drive()? {
+            bail!(
+                "a DPS-150 in bootloader mode is already connected ({}): update that one first (`dps150 update --drive`) or unplug it",
+                d.describe()
+            );
+        }
+        let e = self.entry(id)?;
+        let old_version = with_entry(&e, |d| {
+            if d.status()?.output {
+                bail!("switch the output off first");
+            }
+            d.exec("SYST:BOOT").map_err(|err| {
+                let text = err.to_string();
+                if text.contains("-221") {
+                    anyhow!("switch the output off first")
+                } else if text.contains("-113") {
+                    anyhow!(
+                        "this firmware cannot switch to the bootloader yet (needs 0.2.0): power the device up with HOME held, then use `dps150 update --drive`"
+                    )
+                } else if text.contains("-200") {
+                    anyhow!("the device's bootloader is not the known one: power it up with HOME held, then use `dps150 update --drive`")
+                } else {
+                    err
+                }
+            })?;
+            Ok(d.version.clone())
+        })?;
+        *e.dev.lock().unwrap() = None; // close the port before the device re-enumerates
+        log("device switched to the USB bootloader, waiting for its drive");
+        let drive = firmware::wait_drive(Duration::from_secs(20))?;
+        log(&format!("bootloader drive: {}", drive.describe()));
+        firmware::write_image(&drive, image, log)?;
+        if !info.open_firmware {
+            log("image is not opendps150: the device will not come back as an opendps150 serial port");
+            return Ok(UpdateResult { old_version, new_version: None });
+        }
+        log("image written, waiting for the device to restart");
+        let t0 = Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            self.rescan(true);
+            if let Ok(e) = self.entry(id)
+                && let Ok(v) = with_entry(&e, |d| Ok(d.version.clone()))
+            {
+                log(&format!("device is back, firmware {}", v.as_deref().unwrap_or("?")));
+                return Ok(UpdateResult { old_version, new_version: v });
+            }
+            if t0.elapsed() > Duration::from_secs(40) {
+                let still = firmware::find_drive().ok().flatten().map_or(String::new(), |d| {
+                    format!(" The bootloader drive is still there ({}): the image was not accepted.", d.describe())
+                });
+                bail!("the device did not come back within 40 s.{still} Unplug it and plug it in again.");
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------- remote (HTTP)
@@ -282,6 +351,15 @@ pub struct ErrorBody {
 }
 
 impl Remote {
+    /// A firmware update takes up to a minute.
+    fn long_agent() -> ureq::Agent {
+        ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(120)))
+            .http_status_as_error(false)
+            .build()
+            .into()
+    }
+
     pub fn new(url: &str) -> Self {
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(10)))
@@ -354,6 +432,17 @@ impl Backend for Remote {
         let mut r = self.post(&format!("/devices/{}/scpi", enc(id)), &ScpiBody { command: command.to_string() })?;
         Ok(r.body_mut().read_json::<ScpiReply>()?.reply)
     }
+
+    fn update_firmware(&self, id: &str, image: &[u8], log: &dyn Fn(&str)) -> Result<UpdateResult> {
+        firmware::check_image(image)?;
+        log(&format!("sending the image to {}, which installs it", self.base));
+        let r = Self::long_agent()
+            .post(&self.url(&format!("/devices/{}/firmware", enc(id))))
+            .header("Content-Type", "application/octet-stream")
+            .send(image)
+            .with_context(|| format!("cannot reach {}", self.base))?;
+        Ok(Self::check(r)?.body_mut().read_json()?)
+    }
 }
 
 // ---------------------------------------------------------------- device selection
@@ -417,7 +506,7 @@ mod tests {
     use super::*;
 
     fn view(id: &str, port: &str, alias: Option<&str>) -> DeviceView {
-        DeviceView { id: id.into(), port: port.into(), alias: alias.map(Into::into), status: None, error: None }
+        DeviceView { id: id.into(), port: port.into(), alias: alias.map(Into::into), status: None, error: None, version: None }
     }
 
     #[test]
