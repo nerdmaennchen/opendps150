@@ -315,7 +315,8 @@ fn main() -> ! {
     let mut tab = Tab::VI;
     let mut next_hist = 0u32;
     let mut plot_dirty = true;
-    let (mut energy_wh, mut charge_ah, mut on_ms) = (0.0f32, 0.0f32, 0u32);
+    // f64: in f32 the 100 ms steps fall below the resolution after ~19 days of on time
+    let (mut energy_wh, mut charge_ah, mut on_ms) = (0.0f64, 0.0f64, 0u32);
     // auto-off: display asleep, and the time of the last activity (key, encoder, SCPI,
     // output on)
     let mut asleep = false;
@@ -1116,8 +1117,8 @@ fn main() -> ! {
             if output_on()
                 && let (Some(v), Some(i)) = (m.v_out, m.i_out)
             {
-                energy_wh += v * i * 0.1 / 3600.0;
-                charge_ah += i * 0.1 / 3600.0;
+                energy_wh += (v * i) as f64 * 0.1 / 3600.0;
+                charge_ah += i as f64 * 0.1 / 3600.0;
                 on_ms += 100;
             }
             if now.wrapping_sub(next_hist) as i32 >= 0 {
@@ -1140,7 +1141,10 @@ fn main() -> ! {
                 }
                 output_prev = on;
             }
-            let notice = notice.filter(|n| now.wrapping_sub(n.0) as i32 <= 0);
+            // drop an expired notice for good: kept, it would come back after 2^31 ms
+            if notice.is_some_and(|n| now.wrapping_sub(n.0) as i32 > 0) {
+                notice = None;
+            }
             match screen {
                 _ if asleep => {} // display off: draw nothing
                 Screen::Main if ui != CLASSIC => {
@@ -1169,8 +1173,8 @@ fn main() -> ! {
                         temp_c: ntc_celsius(pins[3]),
                         clock: (up / 3600 % 100, up / 60 % 60, up % 60),
                         tab,
-                        energy_wh,
-                        charge_ah,
+                        energy_wh: energy_wh as f32,
+                        charge_ah: charge_ah as f32,
                         on_time_s: on_ms / 1000,
                     };
                     dash.update(&mut lcd, &THEMES[ui as usize], &state, &hist, plot_dirty);
@@ -1199,6 +1203,10 @@ fn main() -> ! {
         // once per second: rates, title bar, log
         let sec = now / 1000;
         if sec != sec_prev {
+            // resend the display configuration now and then (recovers a glitched controller)
+            if !asleep && sec % 5 == 0 {
+                lcd.refresh();
+            }
             let updates = adc::update_count();
             let updates_per_s = updates.wrapping_sub(updates_prev);
             updates_prev = updates;

@@ -8,7 +8,7 @@ use crate::board::{PinMode, pin_high, pin_low, pin_mode};
 use crate::clock::delay_ms;
 
 const PIN_RST: u8 = 0; // PB0
-const PIN_CS: u8 = 2; // PB2, held active (low) permanently like stock
+const PIN_CS: u8 = 2; // PB2, pulsed high before every command (see `command`)
 const PIN_DC: u8 = 10; // PB10: low = command, high = data
 
 // SPI1_CTRL1 bits
@@ -101,6 +101,23 @@ impl Lcd {
         self.command(0x29); // display on
     }
 
+    /// Sends the configuration again (no reset, frame memory is kept), so a controller that
+    /// lost its settings through a glitch recovers. Call regularly while the display is awake.
+    pub fn refresh(&mut self) {
+        self.command(0x11); // sleep out (no effect when already awake)
+        delay_ms(5);
+        for (cmd, params) in INIT {
+            self.command(*cmd);
+            for p in *params {
+                self.put(*p as u16);
+            }
+        }
+        self.command(0x13); // normal display mode
+        self.command(0x20); // inversion off (stock never sets it)
+        self.command(0x38); // idle mode off
+        self.command(0x29); // display on
+    }
+
     fn wait_idle(&self) {
         while self.spi.sts().read().tdbe().bit_is_clear() {}
         while self.spi.sts().read().bf().bit_is_set() {}
@@ -122,6 +139,17 @@ impl Lcd {
 
     fn command(&self, cmd: u8) {
         self.wait_idle();
+        // The ST7789 resets its bit counter only on a rising CS edge. Held low all the time
+        // (like stock), one glitch on SCK would shift every later byte and the panel keeps
+        // its last picture for good (a frozen display was seen after ~24 h with the output
+        // on). A CS pulse per command resynchronises it. The pauses are needed: a bare
+        // 30 ns pulse right after `wait_idle` left the panel white (BF probably clears
+        // before the last bit is out in this TX-only mode).
+        cortex_m::asm::delay(288); // 2 us: last bit surely out
+        pin_high(&self.gpiob, PIN_CS);
+        cortex_m::asm::delay(144); // 1 us high
+        pin_low(&self.gpiob, PIN_CS);
+        cortex_m::asm::delay(144); // 1 us setup
         pin_low(&self.gpiob, PIN_DC);
         self.put(cmd as u16);
         self.wait_idle();
